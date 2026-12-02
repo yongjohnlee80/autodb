@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	tuidecl "github.com/yongjohnlee80/golib/tui/decl"
 )
@@ -33,6 +35,22 @@ type manager[T any] struct {
 	reloads    uint64 // the newest reload's sequence; an older answer is dropped
 }
 
+// defaultListSlowAfter is how long a manager's load may take before its help
+// line says the server has not answered yet. The load goes on, and its answer
+// is shown when it comes: a list that needs a minute still arrives, and the
+// operator has been told what they are waiting for. Before, "loading…" stayed
+// with nothing to tell a slow answer from one that would never come, for the
+// minutes a remote activity search read a whole audit log.
+const defaultListSlowAfter = 30 * time.Second
+
+// slowAfter is how long one manager load may take before it is called slow.
+func (h *Host) slowAfter() time.Duration {
+	if h.listSlowAfter > 0 {
+		return h.listSlowAfter
+	}
+	return defaultListSlowAfter
+}
+
 func newManager[T any](status string, load func(context.Context, *Bound) ([]T, error), row func(T) tuidecl.Row, roles ...string) *manager[T] {
 	return &manager[T]{model: tuidecl.NewListModel(roles...), status: status, load: load, row: row}
 }
@@ -54,7 +72,8 @@ func openManager[T any](h *Host, m *manager[T]) {
 
 // reloadManager lists m's rows again, under its pinned connection, and then
 // shows done on m's help line: what the call that asked for the reload
-// answered, which "loading…" stands in for meanwhile.
+// answered, which "loading…" stands in for meanwhile. A load the server has
+// not answered within slowAfter says so beside "loading…", and goes on.
 //
 // ONLY THE NEWEST RELOAD'S ANSWER IS SHOWN. Two reloads on one connection run
 // at once — a filter then a clear, next then prev — and their answers can
@@ -74,6 +93,20 @@ func reloadManager[T any](h *Host, m *manager[T], done string) {
 		err  error
 	}
 	h.set(m.status, "loading…")
+	// answered is the loop's: set by the answer, read by the timer's post.
+	answered := false
+	after := h.slowAfter()
+	slow := time.AfterFunc(after, func() {
+		if h.ctx.Err() != nil {
+			return // the program stopped; nobody is waiting
+		}
+		h.p.Post(func() {
+			if answered || seq != m.reloads || bound != m.bound {
+				return // it answered, or the help line is another load's now
+			}
+			h.set(m.status, fmt.Sprintf("loading… the server has not answered in %s", after))
+		})
+	})
 	do(h, func(ctx context.Context) listed {
 		if before != nil {
 			before(ctx)
@@ -81,6 +114,8 @@ func reloadManager[T any](h *Host, m *manager[T], done string) {
 		rows, err := load(ctx, bound)
 		return listed{rows: rows, err: err}
 	}, func(l listed) {
+		answered = true
+		slow.Stop()
 		if m.completed != nil {
 			defer m.completed()
 		}

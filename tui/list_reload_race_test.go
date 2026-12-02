@@ -91,3 +91,34 @@ func staleAnswerIsDropped(t *testing.T, h *tuiapp.Host, s *decltest.Screen, list
 		t.Fatalf("n after the stale answer shows %s, want page 2's %s", got, page2)
 	}
 }
+
+// A list the server is slow to answer says so while it waits, and shows the
+// answer when it comes. Before, "loading…" stayed for as long as the server
+// took, with nothing to tell a slow answer from one that would never come.
+func TestASlowListSaysTheServerHasNotAnsweredAndStillShowsItsRows(t *testing.T) {
+	h, s := signedIn(t)
+	h.SetListSlowAfter(50 * time.Millisecond)
+	started := make(chan chan struct{}, 1)
+	h.HoldNextListLoad("audit", started)
+	s.Keys(t, key(' '))
+	s.Keys(t, key('a'))
+	var release chan struct{}
+	select {
+	case release = <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the audit list's load never started")
+	}
+	s.WaitFor(t, "the list says the server has not answered", func(sc string) bool {
+		return strings.Contains(sc, "┌ audit ") && strings.Contains(sc, "loading… the server has not answered in 50ms")
+	})
+	if got := h.AuditIDs(); len(got) != 0 {
+		t.Fatalf("control: the list shows rows %v before its load answered", got)
+	}
+	close(release)
+	s.WaitFor(t, "the slow load's answer is shown", func(sc string) bool {
+		return strings.Contains(sc, "┌ audit ") && !strings.Contains(sc, "has not answered") && !strings.Contains(sc, "loading…")
+	})
+	if got := h.AuditIDs(); len(got) == 0 {
+		t.Error("the slow load's answer shows no rows")
+	}
+}

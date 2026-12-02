@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yongjohnlee80/golib/parse/qml"
 	tuicore "github.com/yongjohnlee80/golib/tui"
@@ -724,6 +725,17 @@ func (h *Host) HoldNextListLoad(list string, started chan<- chan struct{}) {
 		case "audit":
 			h.audit.beforeLoad = hold
 		}
+		close(ready)
+	})
+	<-ready
+}
+
+// SetListSlowAfter sets how long a manager load may take before its help line
+// says the server has not answered.
+func (h *Host) SetListSlowAfter(d time.Duration) {
+	ready := make(chan struct{})
+	h.p.Post(func() {
+		h.listSlowAfter = d
 		close(ready)
 	})
 	<-ready
