@@ -30,7 +30,8 @@ type manager[T any] struct {
 	status     string // the source its help line reads
 	load       func(ctx context.Context, b *Bound) ([]T, error)
 	beforeLoad func(context.Context) // test seam for a worker held before its pinned load
-	completed  func()                // test seam: a reload's answer reached the loop, current or not
+	completed  func(shown bool)      // test seam: a reload's answer reached the loop; shown, or dropped as not the newest's
+	noticed    func(shown bool)      // test seam: a load's slow notice reached the loop; shown, or dropped
 	row        func(T) tuidecl.Row
 	reloads    uint64 // the newest reload's sequence; an older answer is dropped
 }
@@ -63,6 +64,11 @@ func (m *manager[T]) at(i int) (T, bool) {
 	}
 	return m.rows[i], true
 }
+
+// abandon gives up m's loads still out: their answers and their slow notices
+// are no longer m's to show. It is for managers that share one help line,
+// when another of them takes it.
+func (m *manager[T]) abandon() { m.reloads++ }
 
 // openManager pins m to the current connection and loads it.
 func openManager[T any](h *Host, m *manager[T]) {
@@ -101,10 +107,15 @@ func reloadManager[T any](h *Host, m *manager[T], done string) {
 			return // the program stopped; nobody is waiting
 		}
 		h.p.Post(func() {
-			if answered || seq != m.reloads || bound != m.bound {
-				return // it answered, or the help line is another load's now
+			// Not once it answered, and not on a help line that is another
+			// load's now: a newer reload's, or another manager's (abandon).
+			shown := !answered && seq == m.reloads && bound == m.bound
+			if shown {
+				h.set(m.status, fmt.Sprintf("loading… the server has not answered in %s", after))
 			}
-			h.set(m.status, fmt.Sprintf("loading… the server has not answered in %s", after))
+			if m.noticed != nil {
+				m.noticed(shown)
+			}
 		})
 	})
 	do(h, func(ctx context.Context) listed {
@@ -116,15 +127,17 @@ func reloadManager[T any](h *Host, m *manager[T], done string) {
 	}, func(l listed) {
 		answered = true
 		slow.Stop()
+		shown := false
 		if m.completed != nil {
-			defer m.completed()
+			defer func() { m.completed(shown) }()
 		}
 		if seq != m.reloads {
-			return // a newer reload was asked for; its answer is the one shown
+			return // a newer reload was asked for, or the help line was given up (abandon)
 		}
 		if bound != m.bound || bound.Gen() != h.session.Gen() || bound.IdentityEpoch() != h.session.IdentityEpoch() {
 			return // reopened, or over a connection that is gone
 		}
+		shown = true
 		if l.err != nil {
 			h.set(m.status, WireErrorMessage(l.err))
 			return

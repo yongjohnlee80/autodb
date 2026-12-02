@@ -701,7 +701,7 @@ func (h *Host) SetAuditPageSize(n int64) {
 	<-done
 }
 
-// HoldNextListLoad holds the NEXT load of the "history" or "audit" list, once,
+// HoldNextListLoad holds the NEXT load of the "history", "audit" or "activity" list, once,
 // before it asks the server: started receives the channel that releases it.
 // Later loads run as usual.
 func (h *Host) HoldNextListLoad(list string, started chan<- chan struct{}) {
@@ -724,6 +724,8 @@ func (h *Host) HoldNextListLoad(list string, started chan<- chan struct{}) {
 			h.history.beforeLoad = hold
 		case "audit":
 			h.audit.beforeLoad = hold
+		case "activity":
+			h.activity.beforeLoad = hold
 		}
 		close(ready)
 	})
@@ -746,13 +748,26 @@ func (h *Host) SetListSlowAfter(d time.Duration) {
 func (h *Host) TraceListAnswers(list string, events chan<- struct{}) {
 	ready := make(chan struct{})
 	h.p.Post(func() {
-		f := func() { events <- struct{}{} }
+		f := func(bool) { events <- struct{}{} }
 		switch list {
 		case "history":
 			h.history.completed = f
 		case "audit":
 			h.audit.completed = f
 		}
+		close(ready)
+	})
+	<-ready
+}
+
+// TraceActivityLoads reports, for each load of the Manage dialog's activity
+// list, whether its slow notice and its answer were shown when they reached
+// the loop, or dropped.
+func (h *Host) TraceActivityLoads(notices, answers chan<- bool) {
+	ready := make(chan struct{})
+	h.p.Post(func() {
+		h.activity.noticed = func(shown bool) { notices <- shown }
+		h.activity.completed = func(shown bool) { answers <- shown }
 		close(ready)
 	})
 	<-ready
