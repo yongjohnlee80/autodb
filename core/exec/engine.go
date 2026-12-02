@@ -103,6 +103,9 @@ type Engine struct {
 	// (reader_analysis.go), guarded by udfMu.
 	udfMu    sync.Mutex
 	udfCache map[int64]*udfSet
+	// hookAuditQuery sees each statement an audit search sends, as it is sent.
+	// Test-only: a cell asks the store how it would run each one.
+	hookAuditQuery dao.Hook
 	// hookRawDispatch, when set, observes every SimpleQuery dispatch with the
 	// EXACT bytes handed to the wire. Cells use it to prove the gate ran on the
 	// same text that was dispatched and that refused buffers dispatch nothing.
