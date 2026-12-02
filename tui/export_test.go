@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yongjohnlee80/golib/parse/qml"
 	tuicore "github.com/yongjohnlee80/golib/tui"
@@ -724,6 +725,16 @@ func (h *Host) HoldNextListLoad(list string, started chan<- chan struct{}) {
 		case "audit":
 			h.audit.beforeLoad = hold
 		}
+		close(ready)
+	})
+	<-ready
+}
+
+// SetListLoadTimeout sets how long a manager waits for its rows.
+func (h *Host) SetListLoadTimeout(d time.Duration) {
+	ready := make(chan struct{})
+	h.p.Post(func() {
+		h.listLoadTimeout = d
 		close(ready)
 	})
 	<-ready

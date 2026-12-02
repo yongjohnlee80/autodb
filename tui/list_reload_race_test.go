@@ -91,3 +91,37 @@ func staleAnswerIsDropped(t *testing.T, h *tuiapp.Host, s *decltest.Screen, list
 		t.Fatalf("n after the stale answer shows %s, want page 2's %s", got, page2)
 	}
 }
+
+// A list the server does not answer says so, and its next load is an ordinary
+// one. It stayed on "loading…" before, for as long as the server took.
+func TestAListTheServerDoesNotAnswerSaysSo(t *testing.T) {
+	h, s := signedIn(t)
+	h.SetListLoadTimeout(50 * time.Millisecond)
+	started := make(chan chan struct{}, 1)
+	h.HoldNextListLoad("audit", started)
+	s.Keys(t, key(' '))
+	s.Keys(t, key('a'))
+	select {
+	case <-started: // never released: the load's own bound ends the hold
+	case <-time.After(10 * time.Second):
+		t.Fatal("the audit list's load never started")
+	}
+	s.WaitFor(t, "the list says the server did not answer", func(sc string) bool {
+		return strings.Contains(sc, "┌ audit ") && strings.Contains(sc, "the server did not answer within 50ms") &&
+			!strings.Contains(sc, "loading…")
+	})
+	if got := h.AuditIDs(); len(got) != 0 {
+		t.Fatalf("control: the unanswered load shows rows %v", got)
+	}
+	h.SetListLoadTimeout(0)
+	s.Keys(t, esc2())
+	s.WaitFor(t, "the list closes", func(sc string) bool { return !strings.Contains(sc, "┌ audit ") })
+	s.Keys(t, key(' '))
+	s.Keys(t, key('a'))
+	s.WaitFor(t, "the next load answers", func(sc string) bool {
+		return strings.Contains(sc, "┌ audit ") && !strings.Contains(sc, "did not answer") && !strings.Contains(sc, "loading…")
+	})
+	if got := h.AuditIDs(); len(got) == 0 {
+		t.Error("the load after an unanswered one shows no rows")
+	}
+}

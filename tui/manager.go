@@ -2,6 +2,9 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"time"
 
 	tuidecl "github.com/yongjohnlee80/golib/tui/decl"
 )
@@ -33,6 +36,22 @@ type manager[T any] struct {
 	reloads    uint64 // the newest reload's sequence; an older answer is dropped
 }
 
+// defaultListLoadTimeout is how long a manager waits for its rows before it
+// says the server did not answer. A list is a page of rows, answered in well
+// under a second, so a load still out after this long is not a slow one.
+// Without a bound "loading…" stayed for as long as the server took: minutes,
+// when a remote activity search read a whole audit log, with nothing on the
+// screen to tell that from a load that would never end.
+const defaultListLoadTimeout = 30 * time.Second
+
+// listTimeout is the bound on one manager load.
+func (h *Host) listTimeout() time.Duration {
+	if h.listLoadTimeout > 0 {
+		return h.listLoadTimeout
+	}
+	return defaultListLoadTimeout
+}
+
 func newManager[T any](status string, load func(context.Context, *Bound) ([]T, error), row func(T) tuidecl.Row, roles ...string) *manager[T] {
 	return &manager[T]{model: tuidecl.NewListModel(roles...), status: status, load: load, row: row}
 }
@@ -54,7 +73,8 @@ func openManager[T any](h *Host, m *manager[T]) {
 
 // reloadManager lists m's rows again, under its pinned connection, and then
 // shows done on m's help line: what the call that asked for the reload
-// answered, which "loading…" stands in for meanwhile.
+// answered, which "loading…" stands in for meanwhile. A load the server has
+// not answered within listTimeout ends there, and the help line says so.
 //
 // ONLY THE NEWEST RELOAD'S ANSWER IS SHOWN. Two reloads on one connection run
 // at once — a filter then a clear, next then prev — and their answers can
@@ -73,12 +93,18 @@ func reloadManager[T any](h *Host, m *manager[T], done string) {
 		rows []T
 		err  error
 	}
+	timeout := h.listTimeout()
 	h.set(m.status, "loading…")
 	do(h, func(ctx context.Context) listed {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
 		if before != nil {
 			before(ctx)
 		}
 		rows, err := load(ctx, bound)
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("the server did not answer within %s", timeout)
+		}
 		return listed{rows: rows, err: err}
 	}, func(l listed) {
 		if m.completed != nil {
