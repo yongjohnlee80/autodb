@@ -285,7 +285,8 @@ func postgresRowsRead(t *testing.T, f *fixture, st dao.QueryInfo) (read float64,
 //
 // SQLite is asked for each statement's plan, which must be one step: a read of
 // the index its leading filter has. PostgreSQL chooses by statistics, so it is
-// asked what each statement read, against a log of twenty thousand rows.
+// asked what each statement read, against a log of sixty thousand rows in
+// three partitions.
 func TestAnAuditSearchReadsAPageNotTheLog(t *testing.T) {
 	onBothStores(t, func(t *testing.T, f *fixture) {
 		ctx := context.Background()
@@ -305,19 +306,34 @@ func TestAnAuditSearchReadsAPageNotTheLog(t *testing.T) {
 			}
 		}
 		// The log: one busy connection's statements by one user, and a few
-		// rows of three rare actions by another user on another connection.
+		// rows of three rare actions by another user on another connection,
+		// at three times: long ago, forty days ago and today. On PostgreSQL
+		// that is three partitions, as a store in use has: the default one and
+		// two months', each with the indexes its parent has.
 		const filler = 20000
 		const rareUser = 7777
-		auditFiller(t, f, filler, "exec", root, f.connID, 10_000)
-		for i, action := range []string{"remote_device_enrolled", "remote_new_ip", "remote_access_denied"} {
-			auditFiller(t, f, 4, action, rareUser, other, int64(11_000+100*i))
+		rare := []string{"remote_device_enrolled", "remote_new_ip", "remote_access_denied"}
+		now := time.Now().Unix()
+		for _, from := range []int64{10_000, now - 40*86400, now - 86400} {
+			auditFiller(t, f, filler, "exec", root, f.connID, from)
+			for i, action := range rare {
+				auditFiller(t, f, 2, action, rareUser, other, from+filler+int64(100*i))
+			}
 		}
 		if f.store.Engine() == engine.Postgres {
+			for _, at := range []int64{now - 40*86400, now} {
+				if err := f.store.RollPartitions(ctx, time.Unix(at, 0)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parts, err := f.store.PartitionNames(ctx, "audit_log")
+			if err != nil || len(parts) < 3 {
+				t.Fatalf("control: the log is in partitions %v (%v), want the default one and two months' at least", parts, err)
+			}
 			if _, err := f.store.Conn().ExecContext(ctx, "ANALYZE audit_log"); err != nil {
 				t.Fatal(err)
 			}
 		}
-		rare := []string{"remote_device_enrolled", "remote_new_ip", "remote_access_denied"}
 		const limit = 5
 		cases := []struct {
 			name       string
@@ -333,7 +349,7 @@ func TestAnAuditSearchReadsAPageNotTheLog(t *testing.T) {
 			{"a user with few rows", AuditFilter{UserID: rareUser}, meta.AuditUserID, 1},
 			{"a user and two actions", AuditFilter{UserID: rareUser, Actions: rare[:2]}, meta.AuditAction, 2},
 			{"a connection, an action and a user", AuditFilter{ConnID: other, UserID: rareUser, Actions: rare[:1]}, meta.AuditConnID, 1},
-			{"an action in a time range", AuditFilter{Actions: rare[2:], From: time.Unix(11_000, 0), To: time.Unix(12_000, 0)}, meta.AuditAction, 1},
+			{"an action in a time range", AuditFilter{Actions: rare[2:], From: time.Unix(10_000, 0), To: time.Unix(40_000, 0)}, meta.AuditAction, 1},
 		}
 		for _, c := range cases {
 			hook := &auditStatements{}
@@ -370,7 +386,7 @@ func TestAnAuditSearchReadsAPageNotTheLog(t *testing.T) {
 				// is a page; reading the filler is the log.
 				if read, plan := postgresRowsRead(t, f, st); read > 20*(limit+1) {
 					t.Errorf("%s: the statement read %.0f rows of a log of %d to return at most %d\n%s\n%s",
-						c.name, read, filler, limit+1, st.SQL, plan)
+						c.name, read, 3*filler, limit+1, st.SQL, plan)
 				}
 			}
 		}
