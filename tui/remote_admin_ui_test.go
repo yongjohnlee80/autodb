@@ -270,8 +270,11 @@ func TestALoadStillOutDoesNotWriteOnAnotherManageSection(t *testing.T) {
 	line := func() string { return host.h.SourceText("App.manageStatus") }
 	host.openManage(t)
 
-	// The load is out, and the operator moves to Blocked IPs.
+	// The load is out, and the operator moves to Blocked IPs. Only the held
+	// load is slow: with the short delay the Blocked IPs list's own load could
+	// be, on a slow machine, and its notice would rightly be on the line.
 	release := heldLoad()
+	host.h.SetListSlowAfter(0)
 	host.chooseSection(t, "blocks")
 	select {
 	case <-notices:
@@ -295,6 +298,7 @@ func TestALoadStillOutDoesNotWriteOnAnotherManageSection(t *testing.T) {
 	}
 
 	// Control: on its own section, a slow load's notice and answer are shown.
+	host.h.SetListSlowAfter(300 * time.Millisecond)
 	release = heldLoad()
 	if !event("the slow notice, on the activity section", notices) || !strings.Contains(line(), "has not answered") {
 		t.Fatalf("control: a slow load's notice is not on its own section's help line: %q", line())
