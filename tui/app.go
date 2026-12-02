@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/yongjohnlee80/autodb/core/notes"
 	"github.com/yongjohnlee80/autodb/core/pressure"
@@ -215,6 +216,10 @@ type Host struct {
 	// remoteLogout is Disconnect's sign-out on the remote server; nil is the
 	// Bound's own.
 	remoteLogout func(context.Context, *Bound) error
+
+	// listSlowAfter is how long a manager load may take before its help line
+	// says so (slowAfter); zero is the default. A cell shortens it.
+	listSlowAfter time.Duration
 	// Where the session starts (remote_start.go): the option, whether a
 	// start on a remote server or a question is still unanswered, and the
 	// question's choices.
