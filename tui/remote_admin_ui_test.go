@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yongjohnlee80/golib/logger"
 	"github.com/yongjohnlee80/golib/tui/decl/decltest"
@@ -228,5 +229,78 @@ func TestAReaderIsOfferedNoAdminSection(t *testing.T) {
 	r.openManage(t)
 	if got := r.h.ManageSections(); strings.Join(got, ",") != "servers,mine,activity" {
 		t.Fatalf("a reader is offered %v; want servers, mine, activity", got)
+	}
+}
+
+// The key, block and activity lists share the Manage dialog's one help line. A
+// load still out when another section is chosen was the last section's:
+// neither its slow notice nor its answer is written on the section now shown.
+// Before, a slow activity search answered "n/p page" onto whichever section
+// the operator had moved to.
+func TestALoadStillOutDoesNotWriteOnAnotherManageSection(t *testing.T) {
+	host := newServerHostRig(t)
+	host.h.SetListSlowAfter(300 * time.Millisecond)
+	notices, answers := make(chan bool, 8), make(chan bool, 8)
+	host.h.TraceActivityLoads(notices, answers)
+	event := func(what string, c <-chan bool) bool {
+		t.Helper()
+		select {
+		case shown := <-c:
+			return shown
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s never reached the loop", what)
+			return false
+		}
+	}
+	// heldLoad opens the activity section with its load held, and answers
+	// what releases it.
+	heldLoad := func() chan struct{} {
+		t.Helper()
+		started := make(chan chan struct{}, 1)
+		host.h.HoldNextListLoad("activity", started)
+		host.chooseSection(t, "activity")
+		select {
+		case release := <-started:
+			return release
+		case <-time.After(10 * time.Second):
+			t.Fatal("the activity list's load never started")
+			return nil
+		}
+	}
+	line := func() string { return host.h.SourceText("App.manageStatus") }
+	host.openManage(t)
+
+	// The load is out, and the operator moves to Blocked IPs.
+	release := heldLoad()
+	host.chooseSection(t, "blocks")
+	select {
+	case <-notices:
+		// The notice came due before the section changed, on its own section:
+		// this run can only check the answer.
+		t.Log("the slow notice came before the section change; checking the answer only")
+	default:
+		if event("the slow notice, after the section change", notices) {
+			t.Errorf("a load still out wrote its slow notice on another section's help line: %q", line())
+		}
+	}
+	if got := line(); strings.Contains(got, "has not answered") {
+		t.Errorf("the Blocked IPs section's help line says %q: the activity load's notice", got)
+	}
+	close(release)
+	if event("the answer, after the section change", answers) {
+		t.Errorf("a load still out wrote its answer on another section's help line: %q", line())
+	}
+	if got := line(); strings.Contains(got, "page") {
+		t.Errorf("the Blocked IPs section's help line says %q: the activity list's", got)
+	}
+
+	// Control: on its own section, a slow load's notice and answer are shown.
+	release = heldLoad()
+	if !event("the slow notice, on the activity section", notices) || !strings.Contains(line(), "has not answered") {
+		t.Fatalf("control: a slow load's notice is not on its own section's help line: %q", line())
+	}
+	close(release)
+	if !event("the answer, on the activity section", answers) || !strings.Contains(line(), "page") {
+		t.Fatalf("control: a slow load's answer is not on its own section's help line: %q", line())
 	}
 }

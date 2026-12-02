@@ -193,6 +193,12 @@ func isKeys(section string) bool {
 // showSection shows section i, loading it.
 func (h *Host) showSection(i int) {
 	h.section = h.sections[i].id
+	// The key, block and activity lists share the dialog's one help line. A
+	// load of theirs still out was the last section's: its answer, and its
+	// slow notice, would be written on this section's line.
+	h.keys.abandon()
+	h.blocks.abandon()
+	h.activity.abandon()
 	if err := h.p.SetMany(map[string]any{
 		"App.manageOnServers":  h.section == sectionServers,
 		"App.manageOnKeys":     isKeys(h.section),
