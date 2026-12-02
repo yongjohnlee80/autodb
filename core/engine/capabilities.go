@@ -118,6 +118,15 @@ type capabilities struct {
 	// there a ';' after one ends the statement: read as a quote, `a; DROP
 	// TABLE t; --` was one statement to the gate and three to the server.
 	backtickQuotedIdentifiers bool
+
+	// unaryPlusDisqualifiesIndexTerms: a unary plus on the column of a WHERE
+	// term is the engine's own way to be told that the term is not for an
+	// index. A caller that knows which index should give a statement's rows,
+	// where the engine's planner cannot, says so this way. The comparison is
+	// then made without the column's affinity, so the value compared must
+	// already be of the column's type. Where the answer is no, the term is
+	// written plain and the engine chooses.
+	unaryPlusDisqualifiesIndexTerms bool
 }
 
 // The table. Every Name declared in this package must appear here, and
@@ -142,6 +151,9 @@ var capsByName = map[Name]capabilities{
 		bracketQuotedIdentifiers:     false,
 		tclVariables:                 false,
 		backtickQuotedIdentifiers:    false,
+		// It has statistics to choose an index by, and on a text column a
+		// unary plus is an error.
+		unaryPlusDisqualifiesIndexTerms: false,
 	},
 	MySQL: {
 		backslashEscapes: true,
@@ -155,6 +167,8 @@ var capsByName = map[Name]capabilities{
 		routineCatalog:               false,
 		postgresWire:                 false,
 		backtickQuotedIdentifiers:    true,
+		// Not claimed: its documented way is an index hint (IGNORE INDEX).
+		unaryPlusDisqualifiesIndexTerms: false,
 	},
 	SQLite: {
 		backslashEscapes: false,
@@ -175,6 +189,8 @@ var capsByName = map[Name]capabilities{
 		bracketQuotedIdentifiers:  true,
 		tclVariables:              true,
 		backtickQuotedIdentifiers: true,
+		// https://sqlite.org/optoverview.html#disqualifying_where_clause_terms_using_unary_
+		unaryPlusDisqualifiesIndexTerms: true,
 	},
 }
 
@@ -310,3 +326,10 @@ func (n Name) BacktickQuotedIdentifiers() bool { return capsByName[n].backtickQu
 // first ) — SQLite's Tcl-variable form, inside which any byte but whitespace
 // and ) belongs to the parameter.
 func (n Name) TclVariables() bool { return capsByName[n].tclVariables }
+
+// UnaryPlusDisqualifiesIndexTerms reports whether a unary plus on the column of
+// a WHERE term tells the engine not to use an index for that term, and changes
+// nothing else for a value of the column's own type.
+func (n Name) UnaryPlusDisqualifiesIndexTerms() bool {
+	return capsByName[n].unaryPlusDisqualifiesIndexTerms
+}
